@@ -1,0 +1,88 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from elastic.backtest import backtest, bias, folds, wape
+from elastic.elasticity import compare_to_truth, estimate
+from elastic.features import add_calendar, add_price, build, lag_columns
+from elastic.forecast import GBMDemand, RidgeDemand, SeasonalNaive
+from elastic.simulate import simulate
+
+
+@pytest.fixture(scope="module")
+def sim():
+    return simulate(n_products=4, n_stores=2, days=400, seed=3)
+
+
+@pytest.fixture(scope="module")
+def feats(sim):
+    return build(sim[0])
+
+
+def test_simulation_shape_and_truth(sim):
+    sales, products = sim
+    assert len(sales) == 4 * 2 * 400
+    assert (sales["units"] >= 0).all() and (sales["price"] > 0).all()
+    assert products["true_elasticity"].between(-3, 0).all()
+    assert (products["unit_cost"] < products["base_price"]).all()
+    # promotions are cheaper than the regular price
+    g = sales[sales["product"] == "P001"]
+    assert g.loc[g["display"], "price"].mean() < g.loc[~g["display"], "price"].mean()
+
+
+def test_promotions_cluster_in_busy_periods(sim):
+    sales, _ = sim
+    hol = sales.groupby("date")["holiday"].first()
+    near = np.convolve(hol.to_numpy().astype(float), np.ones(7), mode="same") > 0
+    promo_rate = sales.groupby("date")["display"].mean().to_numpy()
+    assert promo_rate[near].mean() > promo_rate[~near].mean()
+
+
+def test_price_features(sim):
+    f = add_price(add_calendar(sim[0]))
+    assert (f["log_rel_price"] <= 1e-9).all()
+    assert f.loc[f["display"] > 0, "discount"].mean() > 0.05
+    assert f.loc[f["display"] == 0, "discount"].max() < 1e-9
+
+
+def test_lags_only_use_past_sales(feats, sim):
+    sales = sim[0].sort_values(["store", "product", "date"])
+    row = feats.iloc[100]
+    past = sales[(sales["store"] == row["store"]) & (sales["product"] == row["product"])
+                 & (sales["date"] == row["date"] - pd.Timedelta(days=7))]
+    assert np.isclose(row["lag_7"], np.log1p(past["units"].iloc[0]))
+    assert not feats[lag_columns()].isna().any().any()
+
+
+def test_controlled_elasticity_is_close_and_naive_is_biased(sim):
+    sales, products = sim
+    f = add_calendar(sales)
+    good = compare_to_truth(estimate(f, controls=True), products)
+    naive = compare_to_truth(estimate(f, controls=False), products)
+    assert good["error"].abs().mean() < 0.2
+    assert naive["error"].abs().mean() > good["error"].abs().mean()
+
+
+def test_metrics():
+    assert wape([10, 10], [8, 12]) == pytest.approx(0.2)
+    assert bias([10, 10], [12, 12]) == pytest.approx(0.2)
+
+
+def test_folds_are_contiguous_and_end_at_last_day(feats):
+    fs = list(folds(feats["date"], n_folds=2, fold_days=14))
+    assert fs[-1][1] == feats["date"].max()
+    assert fs[1][0] - fs[0][1] == pd.Timedelta(days=1)
+
+
+@pytest.mark.parametrize("model_cls", [SeasonalNaive, RidgeDemand, GBMDemand])
+def test_models_predict_non_negative(feats, model_cls):
+    train, test = feats[feats["date"] < "2025-01-15"], feats[feats["date"] >= "2025-01-15"]
+    yhat = model_cls().fit(train).predict(test)
+    assert len(yhat) == len(test) and (yhat >= 0).all()
+
+
+def test_learned_models_beat_seasonal_naive(feats):
+    metrics, preds = backtest(feats, n_folds=1, fold_days=28)
+    by = metrics.set_index("model")["wape"]
+    assert by["gbm"] < by["seasonal_naive"] and by["ridge"] < by["seasonal_naive"]
+    assert set(preds["model"]) == {"seasonal_naive", "ridge", "gbm"}
