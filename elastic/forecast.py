@@ -5,7 +5,8 @@ Each model sees the planned price and display flag for the forecast day
 days old.
 
 - SeasonalNaive: same weekday last week (`lag_7`), ignores price
-- RidgeDemand:   ridge regression on log1p(units)
+- RidgeDemand:   ridge regression on log1p(units), with a smearing correction
+                 when converting back to units
 - GBMDemand:     gradient boosted trees with a Poisson loss
 """
 from __future__ import annotations
@@ -49,11 +50,15 @@ class RidgeDemand:
     def fit(self, df: pd.DataFrame) -> "RidgeDemand":
         X = self._X(df)
         self.columns_ = list(X.columns)
-        self.model_ = Ridge(alpha=self.alpha).fit(X, np.log1p(df["units"]))
+        y = np.log1p(df["units"].to_numpy())
+        self.model_ = Ridge(alpha=self.alpha).fit(X, y)
+        # exp(E[log y]) underestimates E[y]; Duan's smearing factor corrects it
+        resid = y - self.model_.predict(X)
+        self.smear_ = float(np.mean(np.exp(resid)))
         return self
 
     def predict(self, df: pd.DataFrame) -> np.ndarray:
-        return np.clip(np.expm1(self.model_.predict(self._X(df))), 0, None)
+        return np.clip(np.exp(self.model_.predict(self._X(df))) * self.smear_ - 1, 0, None)
 
 
 class GBMDemand:
