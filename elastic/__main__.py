@@ -1,4 +1,4 @@
-"""Command line: python -m elastic {simulate,elasticity,backtest} ..."""
+"""Command line: python -m elastic {simulate,elasticity,backtest,price} ..."""
 from __future__ import annotations
 
 import argparse
@@ -30,6 +30,11 @@ def main(argv=None) -> int:
     b = sub.add_parser("backtest", help="rolling-origin backtest of the demand models")
     b.add_argument("--data", default="out")
     b.add_argument("--folds", type=int, default=3)
+
+    c = sub.add_parser("price", help="profit-optimal prices and sensitivity charts")
+    c.add_argument("--data", default="out")
+    c.add_argument("--guardrail", type=float, default=0.2, help="max relative price change")
+    c.add_argument("--plots", default="out/curves", help="directory for PNG charts ('' to skip)")
 
     args = p.parse_args(argv)
     pd.set_option("display.width", 120)
@@ -65,6 +70,26 @@ def main(argv=None) -> int:
         print(metrics.round(3).to_string(index=False))
         print("\nmean over folds:")
         print(summarize(metrics).round(3).to_string())
+
+    elif args.command == "price":
+        from .curves import recommendations
+        from .elasticity import estimate
+        from .features import add_calendar
+
+        sales = add_calendar(_load(f"{args.data}/sales.csv"))
+        products = pd.read_csv(f"{args.data}/products.csv")
+        est = estimate(sales)
+        rec = recommendations(products, est[["product", "elasticity"]], sales, args.guardrail)
+        print(rec.round(3).to_string(index=False))
+        if args.plots:
+            from .plots import plot_curves
+
+            out = Path(args.plots)
+            out.mkdir(parents=True, exist_ok=True)
+            se = est.set_index("product")["se"]
+            for row in rec.itertuples():
+                plot_curves(row, se[row.product], out / f"{row.product}.png")
+            print(f"wrote {len(rec)} charts to {out}")
     return 0
 
 

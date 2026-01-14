@@ -86,3 +86,25 @@ def test_learned_models_beat_seasonal_naive(feats):
     by = metrics.set_index("model")["wape"]
     assert by["gbm"] < by["seasonal_naive"] and by["ridge"] < by["seasonal_naive"]
     assert set(preds["model"]) == {"seasonal_naive", "ridge", "gbm"}
+
+
+def test_optimal_price_closed_form_and_guardrail():
+    from elastic.curves import curve_table, optimal_price
+
+    # beta = -2, cost 1 -> p* = 2; current price 1.9 so it is inside the +/-20% band
+    opt = optimal_price(1.9, 1.0, -2.0)
+    assert opt["price"] == pytest.approx(2.0) and not opt["at_guardrail"]
+    t = curve_table(10, 1.9, 1.0, -2.0, band=0.3, n=601)
+    assert t.loc[t["profit"].idxmax(), "price"] == pytest.approx(2.0, abs=0.01)
+    # inelastic demand: capped at the guardrail
+    assert optimal_price(2.0, 1.0, -0.8)["price"] == pytest.approx(2.4)
+
+
+def test_price_command_writes_charts(tmp_path, sim):
+    from elastic.__main__ import main
+
+    sales, products = sim
+    sales.to_csv(tmp_path / "sales.csv", index=False)
+    products.to_csv(tmp_path / "products.csv", index=False)
+    assert main(["price", "--data", str(tmp_path), "--plots", str(tmp_path / "png")]) == 0
+    assert len(list((tmp_path / "png").glob("*.png"))) == len(products)
