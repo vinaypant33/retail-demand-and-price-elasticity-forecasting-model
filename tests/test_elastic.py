@@ -108,3 +108,24 @@ def test_price_command_writes_charts(tmp_path, sim):
     products.to_csv(tmp_path / "products.csv", index=False)
     assert main(["price", "--data", str(tmp_path), "--plots", str(tmp_path / "png")]) == 0
     assert len(list((tmp_path / "png").glob("*.png"))) == len(products)
+
+
+def test_reprice_keeps_features_consistent(feats):
+    from elastic.whatif import reprice
+
+    rows = feats.head(50)
+    up = reprice(rows, 0.1)
+    assert np.allclose(up["price"], rows["price"] * 1.1)
+    assert np.allclose(up["log_rel_price"] - rows["log_rel_price"], np.log(1.1))
+    assert (up["discount"] >= 0).all()
+
+
+def test_implied_elasticity_of_a_known_model():
+    from elastic.whatif import implied_elasticity
+
+    class ConstantElasticity:
+        def predict(self, df):
+            return 100 * (df["price"].to_numpy() / 2.0) ** -1.5
+
+    rows = pd.DataFrame({"product": ["A"] * 3, "price": [2.0, 2.0, 1.8], "ref_price": [2.0] * 3})
+    assert implied_elasticity(ConstantElasticity(), rows)["A"] == pytest.approx(-1.5)

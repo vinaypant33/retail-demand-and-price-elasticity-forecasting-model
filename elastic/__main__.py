@@ -1,4 +1,4 @@
-"""Command line: python -m elastic {simulate,elasticity,backtest,price} ..."""
+"""Command line: python -m elastic {simulate,elasticity,backtest,price,whatif} ..."""
 from __future__ import annotations
 
 import argparse
@@ -35,6 +35,11 @@ def main(argv=None) -> int:
     c.add_argument("--data", default="out")
     c.add_argument("--guardrail", type=float, default=0.2, help="max relative price change")
     c.add_argument("--plots", default="out/curves", help="directory for PNG charts ('' to skip)")
+
+    w = sub.add_parser("whatif", help="forecast the last 28 days at a different price")
+    w.add_argument("--data", default="out")
+    w.add_argument("--pct", type=float, default=0.05, help="relative price change, e.g. -0.1")
+    w.add_argument("--model", choices=["ridge", "gbm"], default="gbm")
 
     args = p.parse_args(argv)
     pd.set_option("display.width", 120)
@@ -90,6 +95,26 @@ def main(argv=None) -> int:
             for row in rec.itertuples():
                 plot_curves(row, se[row.product], out / f"{row.product}.png")
             print(f"wrote {len(rec)} charts to {out}")
+
+    elif args.command == "whatif":
+        from .elasticity import estimate
+        from .features import add_calendar, build
+        from .forecast import MODELS
+        from .whatif import implied_elasticity, scenario
+
+        sales = _load(f"{args.data}/sales.csv")
+        products = pd.read_csv(f"{args.data}/products.csv").set_index("product")
+        feats = build(sales)
+        cut = feats["date"].max() - pd.Timedelta(days=27)
+        model = MODELS[args.model]().fit(feats[feats["date"] < cut])
+        rows = feats[feats["date"] >= cut]
+        print(scenario(model, rows, args.pct, products["unit_cost"]).round(0).to_string())
+        reg = estimate(add_calendar(sales)).set_index("product")["elasticity"]
+        cmp = pd.DataFrame({"true": products["true_elasticity"], "regression": reg,
+                            f"{args.model}_implied": implied_elasticity(model, rows)})
+        print("\nelasticity: truth vs Poisson regression vs the forecaster's implied response")
+        print(cmp.round(2).to_string())
+        print("MAE vs truth: " + ", ".join(f"{c} {(cmp[c] - cmp['true']).abs().mean():.3f}" for c in cmp.columns[1:]))
     return 0
 
 
