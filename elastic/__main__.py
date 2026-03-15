@@ -1,4 +1,4 @@
-"""Command line: python -m elastic {simulate,elasticity,backtest,price,whatif} ..."""
+"""Command line: python -m elastic {simulate,elasticity,backtest,price,whatif,report} ..."""
 from __future__ import annotations
 
 import argparse
@@ -40,6 +40,9 @@ def main(argv=None) -> int:
     w.add_argument("--data", default="out")
     w.add_argument("--pct", type=float, default=0.05, help="relative price change, e.g. -0.1")
     w.add_argument("--model", choices=["ridge", "gbm"], default="gbm")
+
+    r = sub.add_parser("report", help="all results as markdown")
+    r.add_argument("--write", action="store_true", help="write docs/results.md")
 
     args = p.parse_args(argv)
     pd.set_option("display.width", 120)
@@ -115,6 +118,17 @@ def main(argv=None) -> int:
         print("\nelasticity: truth vs Poisson regression vs the forecaster's implied response")
         print(cmp.round(2).to_string())
         print("MAE vs truth: " + ", ".join(f"{c} {(cmp[c] - cmp['true']).abs().mean():.3f}" for c in cmp.columns[1:]))
+
+    elif args.command == "report":
+        from .report import build_report
+
+        md = build_report()
+        if args.write:
+            out = Path(__file__).resolve().parent.parent / "docs" / "results.md"
+            out.parent.mkdir(exist_ok=True)
+            out.write_text(md, encoding="utf-8")
+            print(f"wrote {out}")
+        print(md)
     return 0
 
 
